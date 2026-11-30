@@ -14,6 +14,7 @@
  */
 import { createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
+import { EVENTS, eventParam } from './events.mjs'
 
 const scryptAsync = promisify(scrypt)
 const PASSWORD = process.env.STATS_PASSWORD ?? ''
@@ -104,17 +105,44 @@ const BUTTONS = [
   ['bot', 'Перейти в бота — «Создать стикер»'],
 ]
 
+const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября',
+  'ноября', 'декабря']
+
+/** «20–21 ноября 2026» или «30 ноября – 2 декабря 2026». */
+function eventDates(event) {
+  const [y1, m1, d1] = event.from.split('-').map(Number)
+  const [y2, m2, d2] = event.to.split('-').map(Number)
+  if (event.from === event.to) return `${d1} ${MONTHS[m1 - 1]} ${y1}`
+  if (y1 === y2 && m1 === m2) return `${d1}–${d2} ${MONTHS[m1 - 1]} ${y1}`
+  if (y1 === y2) return `${d1} ${MONTHS[m1 - 1]} – ${d2} ${MONTHS[m2 - 1]} ${y1}`
+  return `${d1} ${MONTHS[m1 - 1]} ${y1} – ${d2} ${MONTHS[m2 - 1]} ${y2}`
+}
+
+/** Переключатель «всё время / мероприятие» — ссылки, страница без скриптов. */
+function renderEventNav(event) {
+  const link = (target, label) => {
+    const on = (target?.id ?? null) === (event?.id ?? null)
+    return `<a href="/stats?event=${esc(eventParam(target))}"${on ? ' class="on" aria-current="page"' : ''}>${label}</a>`
+  }
+  const items = [link(null, 'Всё время'),
+    ...EVENTS.map((e) => link(e, `${esc(e.name)} <small>${esc(eventDates(e))}</small>`))]
+  return `<nav class="events" aria-label="Мероприятие">${items.join('')}</nav>`
+}
+
 /** Список QR-кодов: номер, когда создан, нажатия и ссылка на его страницу. */
-function renderQrList(qr) {
+function renderQrList(qr, event) {
   if (!qr) return '<p class="muted">QR-коды сейчас не прочитались — подробности в логе сервера.</p>'
   const total = num(qr.summary.n) ?? 0
-  if (total === 0) return '<p class="muted">Сохранённых QR-кодов пока нет — они появятся с новыми генерациями.</p>'
+  if (total === 0) {
+    return event ? '<p class="muted">На этом мероприятии QR-кодов пока нет.</p>'
+      : '<p class="muted">Сохранённых QR-кодов пока нет — они появятся с новыми генерациями.</p>'
+  }
   const mb = ((num(qr.summary.bytes) ?? 0) / 1024 / 1024).toFixed(1).replace('.', ',')
   const rows = qr.rows.map((r) => {
     const at = msk(r.created_at)
     return `<tr><td class="r">${num(r.n)}</td><td>${at.day}</td><td>${at.time}</td>
 <td class="r">${num(r.save_clicks) ?? 0}</td><td class="r">${num(r.bot_clicks) ?? 0}</td>
-<td><a href="/stats/qr/${esc(r.id)}">QR и картинка</a></td></tr>`
+<td><a href="/stats/qr/${esc(r.id)}?event=${esc(eventParam(event))}">QR и картинка</a></td></tr>`
   }).join('')
   return `<p class="muted">Сохранено: ${total}, картинки занимают ${mb} МБ в базе. Ссылки из QR работают и после
 перезапуска сервера.</p>
@@ -122,12 +150,18 @@ function renderQrList(qr) {
 <th class="r">в бота</th><th></th></tr>${rows}</table></div>`
 }
 
-/** Страница одного QR-кода: сам QR, картинка маскота и ссылка — та же, что была на панели. */
-export function renderQrPage(qr, link, svg) {
+/** Обратно к списку QR-кодов — на то же мероприятие. */
+const backToList = (event) => `<a href="/stats?event=${esc(eventParam(event))}#qr">к статистике</a>`
+
+/**
+ * Страница одного QR-кода: сам QR, картинка маскота и ссылка — та же, что
+ * была на панели. Номер — как в списке, откуда пришли: на мероприятии свой.
+ */
+export function renderQrPage(qr, link, svg, event = null) {
   const at = msk(qr.created_at)
   const title = `QR-код №${num(qr.n)}`
-  return page(title, `<div class="top"><h1>${title}</h1><a href="/stats#qr">к статистике</a></div>
-<p class="muted">${at.day} в ${at.time.slice(0, 5)} по Москве · скачать: ${num(qr.save_clicks) ?? 0} · в бота:
+  return page(title, `<div class="top"><h1>${title}</h1>${backToList(event)}</div>
+<p class="muted">${event ? `${esc(event.name)} · ` : ''}${at.day} в ${at.time.slice(0, 5)} по Москве · скачать: ${num(qr.save_clicks) ?? 0} · в бота:
 ${num(qr.bot_clicks) ?? 0}</p>
 <div class="qrview">
 <figure><div class="qrcode">${svg ?? '<p class="bad">QR не нарисовался — подробности в логе сервера.</p>'}</div>
@@ -138,26 +172,35 @@ ${num(qr.bot_clicks) ?? 0}</p>
 <p class="link"><a href="${esc(link)}">${esc(link)}</a></p>`)
 }
 
-export function renderQrMissing() {
-  return page('QR-код не найден', `<div class="top"><h1>QR-код не найден</h1><a href="/stats#qr">к статистике</a></div>
-<p class="muted">Такого QR-кода в базе нет: его картинка не сохранилась или в ссылке ошибка.</p>`)
+export function renderQrMissing(event = null) {
+  const reason = event
+    ? `Среди QR-кодов мероприятия ${esc(event.name)} такого нет — он сделан в другие дни. Найдите его в разделе «Всё время».`
+    : 'Такого QR-кода в базе нет: его картинка не сохранилась или в ссылке ошибка.'
+  return page('QR-код не найден', `<div class="top"><h1>QR-код не найден</h1>${backToList(event)}</div>
+<p class="muted">${reason}</p>`)
 }
 
-/** Самое первое нажатие — с него идёт подсчёт: раньше нажатия не записывались. */
-const firstClick = (clicks) => new Date(Math.min(...clicks.totals.map((row) => new Date(row.since).getTime())))
-
-function renderClicks(clicks) {
+/**
+ * Нажатия: всего по каждой кнопке. Подсчёт идёт с самого первого нажатия в
+ * базе (clicks.since) — раньше нажатия не записывались. На мероприятии это
+ * нажатия на его QR-кодах, в том числе в следующие дни.
+ */
+function renderClicks(clicks, event) {
   if (!clicks) return '<p class="muted">Нажатия сейчас не прочитались — подробности в логе сервера.</p>'
-  if (clicks.totals.length === 0) return '<p class="muted">Нажатий пока не было.</p>'
+  if (clicks.totals.length === 0) {
+    return `<p class="muted">${event ? 'На QR-кодах этого мероприятия нажатий пока не было.' : 'Нажатий пока не было.'}</p>`
+  }
   const byButton = new Map(clicks.totals.map((row) => [row.button, row]))
   const rows = BUTTONS.map(([button, label]) => {
     const row = byButton.get(button)
     // Название кнопки переносится: иначе на телефоне числа уезжают за край.
     return `<tr><td class="wrap">${esc(label)}</td><td class="r">${num(row?.clicks) ?? 0}</td></tr>`
   }).join('')
-  const since = msk(firstClick(clicks))
+  const since = msk(clicks.since)
+  const note = event ? 'Нажатия на QR-кодах этого мероприятия — и в дни стенда, и позже: картинку часто сохраняют назавтра.'
+    : `Считаем с ${since.day} в ${since.time.slice(0, 5)}.`
   return `<div class="scroll"><table><tr><th>кнопка</th><th class="r">нажатий</th></tr>${rows}</table></div>
-<p class="muted" style="margin-top:8px">Считаем с ${since.day} в ${since.time.slice(0, 5)}.</p>`
+<p class="muted" style="margin-top:8px">${note}</p>`
 }
 
 /** Тип устройства — подписи как в админке QR-сервиса. */
@@ -172,6 +215,7 @@ function renderQrScans(scans) {
     return `<p class="muted">Не настроено: серверу нужен ключ выгрузки QR-сервиса — переменная
 QR_STATS_KEY в Dokploy (общий пароль наших админок, см. qr.alavenir.tech/api/stats/docs).</p>`
   }
+  if (scans.state === 'none') return '<p class="muted">У этого мероприятия нет QR-кодов в QR-сервисе.</p>'
   if (scans.state === 'error') return `<p class="muted">Переходы сейчас не прочитались: ${esc(scans.message)}.</p>`
 
   const { codes, links, summary, recent } = scans
@@ -237,6 +281,10 @@ td.muted{color:var(--muted)}
 .muted{color:var(--muted);margin:0}
 nav{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 4px}
 nav a{color:var(--ink);text-decoration:none;padding:7px 14px;border-radius:999px;background:var(--accent)}
+nav.events{margin-top:18px}
+nav.events a{background:transparent;border:1px solid var(--line)}
+nav.events a.on{background:var(--ink);border-color:var(--ink);color:var(--void)}
+nav.events small{font-size:13px;opacity:.62;margin-left:4px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:16px}
 .card{border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .card b{display:block;font-size:26px;font-weight:600}
@@ -288,9 +336,14 @@ export function renderUnavailable(state) {
 <p class="muted">База статистики недоступна: ${esc(state)}. Строки с панели не теряются — она пришлёт их, когда база ответит.</p>`)
 }
 
-export function renderStats({ totals, errors, days, models = [], recent, clicks = null, qr = null, qrScans = null }) {
+export function renderStats({
+  totals, errors, days, models = [], recent, clicks = null, qr = null, qrScans = null, event = null,
+}) {
   const total = num(totals.total) ?? 0
   const now = msk(new Date())
+  const scope = event
+    ? 'Генерации и QR-коды — только за дни работы стенда, монтаж и тесты накануне не входят.'
+    : 'Всё время: все мероприятия и тесты между ними.'
 
   const cards = [
     [total, 'всего генераций'],
@@ -309,7 +362,7 @@ export function renderStats({ totals, errors, days, models = [], recent, clicks 
   // нажатиями: картинку сохранили назавтра. До начала подсчёта — прочерк, не ноль.
   const generationDays = new Map(days.map((d) => [d.day, d]))
   const clickDays = new Map((clicks?.days ?? []).map((d) => [d.day, d]))
-  const clicksFrom = clicks?.totals.length ? msk(firstClick(clicks)).day : null
+  const clicksFrom = clicks?.since ? msk(clicks.since).day : null
   const clickCell = (day, value) => `<td class="r">${clicksFrom && day >= clicksFrom ? num(value) ?? 0 : '—'}</td>`
   const dayKeys = [...new Set([...generationDays.keys(), ...clickDays.keys()])].sort().reverse().slice(0, 60)
   const dayRows = dayKeys.map((day) => {
@@ -335,10 +388,13 @@ export function renderStats({ totals, errors, days, models = [], recent, clicks 
 
   return page('Статистика генераций', `<div class="top"><h1>Статистика генераций</h1><a href="/stats/logout">выйти</a></div>
 <p class="muted">Время московское. Обновлено ${now.day} в ${now.time} — обновите страницу, чтобы увидеть новые.</p>
-<nav><a href="/stats.csv">Скачать CSV</a><a href="#qr-scans">Переходы по QR-кодам</a><a href="#qr">QR-коды</a></nav>
+${renderEventNav(event)}
+<p class="muted" style="margin-top:10px">${scope}</p>
+<nav><a href="/stats.csv?event=${esc(eventParam(event))}">Скачать CSV</a><a href="#qr-scans">Переходы по QR-кодам</a>
+<a href="#qr">QR-коды</a></nav>
 <div class="cards">${cards}</div>${errorLine}
 <h2>Кнопки на странице стикера</h2>
-${renderClicks(clicks)}
+${renderClicks(clicks, event)}
 <h2 id="qr-scans">Переходы по QR-кодам</h2>
 ${renderQrScans(qrScans)}
 <h2>По дням</h2>
@@ -352,7 +408,7 @@ ${models.length ? `<div class="scroll"><table><tr><th>модель</th><th class
 ${recent.length ? `<div class="scroll"><table><tr><th class="r">№</th><th>дата</th><th>начало</th><th>конец</th>
 <th class="r">длит., с</th><th>статус</th><th>модель</th></tr>${recentRows}</table></div>` : '<p class="muted">Пока пусто.</p>'}
 <h2 id="qr">QR-коды</h2>
-${renderQrList(qr)}`)
+${renderQrList(qr, event)}`)
 }
 
 /** CSV под Excel с русскими настройками — как generations.csv на панели. */

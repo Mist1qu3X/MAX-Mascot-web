@@ -9,17 +9,23 @@
  * переслали в чат) в счёт не входят. Дни — по местному времени сервиса,
  * UTC+3, как и московское время на /stats.
  *
+ * Какие коды показывать: у выбранного мероприятия — его коды (qrCodes в
+ * server/events.mjs), за всё время — коды всех мероприятий.
+ *
  * Переменные окружения:
  *   QR_STATS_KEY — ключ выгрузки (по руководству это общий пароль наших
  *                  админок). Нет — раздел на /stats пишет, что не настроен.
- *   QR_CODES     — какие коды показывать, через запятую; по умолчанию наши семь.
+ *   QR_CODES     — коды для «всего времени» через запятую, если нужен не
+ *                  список из мероприятий.
  *   QR_STATS_URL — адрес выгрузки, если сервис переедет.
  */
+import { EVENTS } from './events.mjs'
+
 const BASE = (process.env.QR_STATS_URL ?? 'https://qr.alavenir.tech/api/stats').replace(/\/+$/, '')
 const KEY = process.env.QR_STATS_KEY ?? ''
-export const QR_CODES = (process.env.QR_CODES
-  ?? 'questika_1,questika_2,rso_max,instructions_acquaintance,initial_acquaintance,max_android,max_web')
-  .split(',').map((code) => code.trim()).filter(Boolean)
+export const QR_CODES = process.env.QR_CODES
+  ? process.env.QR_CODES.split(',').map((code) => code.trim()).filter(Boolean)
+  : [...new Set(EVENTS.flatMap((event) => event.qrCodes))]
 
 /** Дольше этого QR-сервис не ждём: страница статистики не должна висеть. */
 const TIMEOUT_MS = 8000
@@ -58,18 +64,22 @@ async function allClicks(codes) {
   return items
 }
 
-let cache = null
+/** Выгрузки по спискам кодов: у каждого мероприятия свой. */
+const cache = new Map()
 
 /**
- * { state: 'off' } — ключ не задан; { state: 'error', message } — сервис не
- * ответил; { state: 'ok', codes, links, summary, recent } — данные.
+ * { state: 'off' } — ключ не задан; { state: 'none' } — кодов нет (у
+ * мероприятия своих QR-кодов в сервисе нет); { state: 'error', message } —
+ * сервис не ответил; { state: 'ok', codes, links, summary, recent } — данные.
  */
-export async function readQrScans() {
+export async function readQrScans(list = QR_CODES) {
+  if (!KEY) return { state: 'off' }
   // Пустой список кодов сервис понял бы как «все ссылки» — чужие тоже.
-  if (!KEY || QR_CODES.length === 0) return { state: 'off' }
-  if (cache && Date.now() - cache.at < (cache.value.state === 'ok' ? CACHE_MS : ERROR_CACHE_MS)) return cache.value
+  if (list.length === 0) return { state: 'none' }
+  const codes = list.join(',')
+  const cached = cache.get(codes)
+  if (cached && Date.now() - cached.at < (cached.value.state === 'ok' ? CACHE_MS : ERROR_CACHE_MS)) return cached.value
   try {
-    const codes = QR_CODES.join(',')
     const links = await call('/links', { codes })
     // По дням — с создания самой ранней из ссылок: так это вся их история.
     const first = links.map((link) => link.created_at).sort()[0]
@@ -78,14 +88,14 @@ export async function readQrScans() {
       call('/summary', { codes, from: first ? localDay(first) : today, to: today, per_link: 'true' }),
       allClicks(codes),
     ])
-    const value = { state: 'ok', codes: QR_CODES, links, summary, recent: clicks.slice(-RECENT).reverse() }
-    cache = { at: Date.now(), value }
+    const value = { state: 'ok', codes: list, links, summary, recent: clicks.slice(-RECENT).reverse() }
+    cache.set(codes, { at: Date.now(), value })
     return value
   } catch (error) {
     const message = error?.name === 'TimeoutError' ? 'QR-сервис не ответил за 8 секунд' : error?.message ?? String(error)
     console.error('[переходы QR]', message)
     const value = { state: 'error', message }
-    cache = { at: Date.now(), value }
+    cache.set(codes, { at: Date.now(), value })
     return value
   }
 }

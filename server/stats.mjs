@@ -344,10 +344,20 @@ const TOTALS = `COUNT(*) AS total,
   MIN(CASE WHEN status = 'success' THEN duration_s END) AS min_s,
   MAX(CASE WHEN status = 'success' THEN duration_s END) AS max_s`
 
+/**
+ * Отбор по мероприятию (server/events.mjs): условие на колонку времени и
+ * его параметры для запроса. Без мероприятия — все строки.
+ */
+function within(column, range) {
+  return range
+    ? { sql: `${column} >= ? AND ${column} < ?`, params: [range.start, range.end] }
+    : { sql: 'TRUE', params: [] }
+}
+
 /*
- * Номер генерации на странице — сквозной за всё время, по всем панелям и
- * сайту: 1, 2, 3… — по порядку, в каком строки пришли в базу. По нему видно,
- * какой это по счёту человек.
+ * Номер генерации на странице — сквозной по всем панелям и сайту: 1, 2, 3… —
+ * по порядку, в каком строки пришли в базу. По нему видно, какой это по счёту
+ * человек: за всё время или, если выбрано мероприятие, на этом мероприятии.
  *
  * Считается запросом (ROW_NUMBER по id), а не берётся из самого id: в id
  * бывают дыры — повторная отправка той же строки отбрасывается INSERT
@@ -357,29 +367,35 @@ const TOTALS = `COUNT(*) AS total,
  *
  * gen_no в таблице — счётчик самой панели (он же в её generations.csv).
  */
-const NUMBERED = `SELECT ROW_NUMBER() OVER (ORDER BY id) AS n, started_at, finished_at, duration_s, status, model
-  FROM generations`
+const numbered = (scope) => `SELECT ROW_NUMBER() OVER (ORDER BY id) AS n, started_at, finished_at, duration_s,
+    status, model
+  FROM generations WHERE ${scope.sql}`
 
 /**
  * Итоги, разбивка по дням и по моделям, последние генерации — панель и
  * сайт вместе. По моделям — чтобы сравнивать их на живых посетителях:
  * сколько удачных и сколько в среднем ждали.
  */
-export async function readStats({ limit = 200 } = {}) {
+export async function readStats({ limit = 200, range = null } = {}) {
   await ensureReady()
-  const [[totals]] = await pool.query(`SELECT ${TOTALS} FROM generations`)
+  const scope = within('started_at', range)
+  const [[totals]] = await pool.query(`SELECT ${TOTALS} FROM generations WHERE ${scope.sql}`, scope.params)
   const [errors] = await pool.query(
-    "SELECT status, COUNT(*) AS n FROM generations WHERE status LIKE 'error:%' GROUP BY status ORDER BY n DESC")
+    `SELECT status, COUNT(*) AS n FROM generations WHERE status LIKE 'error:%' AND ${scope.sql}
+     GROUP BY status ORDER BY n DESC`, scope.params)
   const [days] = await pool.query(
-    `SELECT ${mskDay('started_at')} AS day, ${TOTALS} FROM generations GROUP BY day ORDER BY day DESC LIMIT 60`)
-  const [models] = await pool.query(`SELECT model, ${TOTALS} FROM generations GROUP BY model ORDER BY total DESC`)
-  const [recent] = await pool.query(`SELECT * FROM (${NUMBERED}) numbered ORDER BY n DESC LIMIT ?`, [limit])
+    `SELECT ${mskDay('started_at')} AS day, ${TOTALS} FROM generations WHERE ${scope.sql}
+     GROUP BY day ORDER BY day DESC LIMIT 60`, scope.params)
+  const [models] = await pool.query(
+    `SELECT model, ${TOTALS} FROM generations WHERE ${scope.sql} GROUP BY model ORDER BY total DESC`, scope.params)
+  const [recent] = await pool.query(
+    `SELECT * FROM (${numbered(scope)}) numbered ORDER BY n DESC LIMIT ?`, [...scope.params, limit])
   // Нажатия или QR не прочитались — страница всё равно покажет генерации.
-  const clicks = await readClicks().catch((error) => {
+  const clicks = await readClicks(range).catch((error) => {
     console.error('[статистика] нажатия не прочитались:', error?.message ?? error)
     return null
   })
-  const qr = await readQrCodes(limit).catch((error) => {
+  const qr = await readQrCodes(limit, range).catch((error) => {
     console.error('[статистика] QR-коды не прочитались:', error?.message ?? error)
     return null
   })
@@ -387,52 +403,65 @@ export async function readStats({ limit = 200 } = {}) {
 }
 
 /*
- * Номер QR-кода — по порядку создания, как номер генерации: 1, 2, 3… Нажатия
- * берём из sticker_clicks по id картинки. Саму картинку здесь не читаем —
- * она тяжёлая, а списку нужен только размер.
+ * Номер QR-кода — по порядку создания, как номер генерации: 1, 2, 3… (за всё
+ * время или на мероприятии). Нажатия берём из sticker_clicks по id картинки.
+ * Саму картинку здесь не читаем — она тяжёлая, а списку нужен только размер.
  */
-const NUMBERED_QR = `SELECT ROW_NUMBER() OVER (ORDER BY q.created_at, q.id) AS n, q.id, q.created_at, q.size,
-    COALESCE(c.save_clicks, 0) AS save_clicks, COALESCE(c.bot_clicks, 0) AS bot_clicks
+const numberedQr = (scope) => `SELECT ROW_NUMBER() OVER (ORDER BY q.created_at, q.id) AS n, q.id, q.created_at,
+    q.size, COALESCE(c.save_clicks, 0) AS save_clicks, COALESCE(c.bot_clicks, 0) AS bot_clicks
   FROM qr_codes q
   LEFT JOIN (SELECT shot, SUM(button = 'save') AS save_clicks, SUM(button = 'bot') AS bot_clicks
-             FROM sticker_clicks GROUP BY shot) c ON c.shot = q.id`
+             FROM sticker_clicks GROUP BY shot) c ON c.shot = q.id
+  WHERE ${scope.sql}`
 
-/** Последние QR-коды для страницы статистики и сколько всего места они занимают. */
-async function readQrCodes(limit) {
+/** Последние QR-коды для страницы статистики и сколько места они занимают. */
+async function readQrCodes(limit, range) {
   await ensureQrTable()
   await ensureClicksTable()
-  const [[summary]] = await pool.query('SELECT COUNT(*) AS n, SUM(size) AS bytes FROM qr_codes')
-  const [rows] = await pool.query(`SELECT * FROM (${NUMBERED_QR}) numbered ORDER BY n DESC LIMIT ?`, [limit])
+  const all = within('created_at', range)
+  const [[summary]] = await pool.query(`SELECT COUNT(*) AS n, SUM(size) AS bytes FROM qr_codes WHERE ${all.sql}`,
+    all.params)
+  const scope = within('q.created_at', range)
+  const [rows] = await pool.query(`SELECT * FROM (${numberedQr(scope)}) numbered ORDER BY n DESC LIMIT ?`,
+    [...scope.params, limit])
   return { summary, rows }
 }
 
-/** Один QR-код — для его страницы в статистике. Нет такого — null. */
-export async function readQrCode(id) {
+/** Один QR-код — для его страницы в статистике. Нет такого (на мероприятии) — null. */
+export async function readQrCode(id, range = null) {
   await ensureQrTable()
   await ensureClicksTable()
-  const [rows] = await pool.query(`SELECT * FROM (${NUMBERED_QR}) numbered WHERE id = ?`, [id])
+  const scope = within('q.created_at', range)
+  const [rows] = await pool.query(`SELECT * FROM (${numberedQr(scope)}) numbered WHERE id = ?`, [...scope.params, id])
   return rows[0] ?? null
 }
 
 /**
- * Нажатия по кнопкам: сколько всего, с какого момента считаем, и по дням
- * (по Москве, как генерации).
+ * Нажатия по кнопкам: сколько всего и по дням (по Москве, как генерации),
+ * плюс с какого момента вообще считаем — самое первое нажатие в базе.
+ *
+ * По мероприятию — нажатия на его QR-кодах, когда бы ни нажали: картинку
+ * часто сохраняют вечером или назавтра.
  */
-async function readClicks() {
+async function readClicks(range) {
   await ensureClicksTable()
+  if (range) await ensureQrTable()
+  const scope = within('q.created_at', range)
+  const source = range ? `sticker_clicks c JOIN qr_codes q ON q.id = c.shot WHERE ${scope.sql}` : 'sticker_clicks c'
   const [totals] = await pool.query(
-    `SELECT button, COUNT(*) AS clicks, MIN(clicked_at) AS since
-     FROM sticker_clicks GROUP BY button`)
+    `SELECT c.button, COUNT(*) AS clicks FROM ${source} GROUP BY c.button`, scope.params)
   const [days] = await pool.query(
-    `SELECT ${mskDay('clicked_at')} AS day, SUM(button = 'save') AS save_clicks, SUM(button = 'bot') AS bot_clicks
-     FROM sticker_clicks GROUP BY day ORDER BY day DESC LIMIT 60`)
-  return { totals, days }
+    `SELECT ${mskDay('c.clicked_at')} AS day, SUM(c.button = 'save') AS save_clicks, SUM(c.button = 'bot') AS bot_clicks
+     FROM ${source} GROUP BY day ORDER BY day DESC LIMIT 60`, scope.params)
+  const [[{ since }]] = await pool.query('SELECT MIN(clicked_at) AS since FROM sticker_clicks')
+  return { totals, days, since }
 }
 
-/** Все строки по номеру — для выгрузки в CSV. */
-export async function allGenerations() {
+/** Все строки по номеру — для выгрузки в CSV: за всё время или за мероприятие. */
+export async function allGenerations(range = null) {
   await ensureReady()
-  const [rows] = await pool.query(`${NUMBERED} ORDER BY id`)
+  const scope = within('started_at', range)
+  const [rows] = await pool.query(`${numbered(scope)} ORDER BY id`, scope.params)
   return rows
 }
 

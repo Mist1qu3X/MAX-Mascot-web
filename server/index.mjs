@@ -44,7 +44,8 @@ import {
   renderUnavailable, signInCookie, signedIn, statsPageEnabled,
 } from './statspage.mjs'
 import { lighten, lightenState } from './lighten.mjs'
-import { readQrScans } from './qrscans.mjs'
+import { QR_CODES, readQrScans } from './qrscans.mjs'
+import { eventRange, pickEvent } from './events.mjs'
 
 const PORT = Number(process.env.PORT ?? 8787)
 /** Задан — значит сервер публичный и адреса строим от домена, а не от IP. */
@@ -562,25 +563,31 @@ const server = createServer(async (req, res) => {
     }
 
     if (!statsEnabled()) return send(res, 503, renderUnavailable(statsState()), html)
+    // Мероприятие (?event=, см. server/events.mjs): null — всё время.
+    const event = pickEvent(url.searchParams.get('event'))
+    const range = event ? eventRange(event) : null
     try {
       if (qrPage) {
-        const qr = await readQrCode(qrPage[1])
-        if (!qr) return send(res, 404, renderQrMissing(), html)
+        const qr = await readQrCode(qrPage[1], range)
+        if (!qr) return send(res, 404, renderQrMissing(event), html)
         // Ссылка — ровно та, что была в QR на панели (её собирает /shot).
         const link = `${publicOrigin() ?? `http://${req.headers.host}`}/?i=/i/${qr.id}`
-        return send(res, 200, renderQrPage(qr, link, await qrSvg(link)), html)
+        return send(res, 200, renderQrPage(qr, link, await qrSvg(link), event), html)
       }
       if (url.pathname === '/stats.csv') {
-        return send(res, 200, renderCsv(await allGenerations()), {
+        return send(res, 200, renderCsv(await allGenerations(range)), {
           'content-type': 'text/csv; charset=utf-8',
           'cache-control': 'no-store',
-          'content-disposition': 'attachment; filename="generations.csv"',
+          'content-disposition': `attachment; filename="generations${event ? `-${event.id}` : ''}.csv"`,
         })
       }
       // Переходы по QR-кодам — из QR-сервиса, параллельно с базой. Не ответил
       // он — страница всё равно открывается, в разделе будет причина.
-      const [stats, qrScans] = await Promise.all([readStats(), readQrScans()])
-      return send(res, 200, renderStats({ ...stats, qrScans }), html)
+      const [stats, qrScans] = await Promise.all([
+        readStats({ range }),
+        readQrScans(event ? event.qrCodes : QR_CODES),
+      ])
+      return send(res, 200, renderStats({ ...stats, qrScans, event }), html)
     } catch (error) {
       console.error('[статистика] страница:', error?.message ?? error)
       return send(res, 503, renderUnavailable(`${statsState()}, подробности в логе сервера`), html)
