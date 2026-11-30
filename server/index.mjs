@@ -84,6 +84,8 @@ const DOWNLOAD_TIMEOUT_MS = Number(process.env.DOWNLOAD_TIMEOUT_MS ?? 15_000)
  * чем посетитель готов смотреть на спиннер.
  */
 const WAIT_FOR_COPY_MS = Number(process.env.WAIT_FOR_COPY_MS ?? 2500)
+/** Откуда /kie-file берёт картинки: хранилища и хосты результатов kie.ai. */
+const KIE_FILE_HOSTS = /(^|\.)(aiquickdraw\.com|kieops\.com|redpandaai\.co|kie\.ai)$/i
 /** Сколько байт сейчас занято — пересчитывать Map на каждый запрос дорого. */
 let held = 0
 /**
@@ -691,6 +693,52 @@ const server = createServer(async (req, res) => {
       send(res, 502, JSON.stringify({ error: String(error) }), { 'content-type': 'application/json' })
     }
     return
+  }
+
+  /*
+   * Готовая картинка kie.ai — через нас (GET /kie-file?url=<ссылка на результат>).
+   *
+   * Хосты результатов kie.ai стоят за Cloudflare, а на части сетей (мобильный
+   * интернет, площадка МФГУ 30.11) соединение с Cloudflare замирает после
+   * первых килобайт: короткие ответы API проходят, картинка — нет. Панель
+   * ждала её до своего предела в 45 с, и генерация шла минуту вместо 15 с.
+   * Мы же качаем ту же картинку за полсекунды. Панель зовёт оба пути сразу
+   * и берёт тот, что пришёл первым.
+   *
+   * Только хосты kie.ai: иначе это открытый прокси куда угодно.
+   */
+  if (req.method === 'GET' && url.pathname === '/kie-file') {
+    if (SHOT_TOKEN && req.headers.authorization !== `Bearer ${SHOT_TOKEN}`) {
+      return send(res, 401, JSON.stringify({ error: 'нужен токен' }), { 'content-type': 'application/json' })
+    }
+    let source
+    try {
+      source = new URL(url.searchParams.get('url') ?? '')
+    } catch {
+      return send(res, 400, JSON.stringify({ error: 'нужна ссылка url' }), { 'content-type': 'application/json' })
+    }
+    if (source.protocol !== 'https:' || !KIE_FILE_HOSTS.test(source.hostname)) {
+      return send(res, 403, JSON.stringify({ error: 'не хост kie.ai' }), { 'content-type': 'application/json' })
+    }
+    try {
+      const startedAt = Date.now()
+      const upstream = await fetch(source, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
+      if (!upstream.ok) {
+        return send(res, 502, JSON.stringify({ error: `kie.ai ответил ${upstream.status}` }),
+          { 'content-type': 'application/json' })
+      }
+      const body = Buffer.from(await upstream.arrayBuffer())
+      if (body.length > MAX_UPLOAD) {
+        return send(res, 502, JSON.stringify({ error: 'слишком большой файл' }), { 'content-type': 'application/json' })
+      }
+      note({ kind: 'панель взяла через нас', ms: Date.now() - startedAt, bytes: body.length })
+      return send(res, 200, body, {
+        'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
+        'cache-control': 'no-store',
+      })
+    } catch (error) {
+      return send(res, 502, JSON.stringify({ error: String(error) }), { 'content-type': 'application/json' })
+    }
   }
 
   /*
