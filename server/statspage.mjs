@@ -118,14 +118,15 @@ function eventDates(event) {
   return `${d1} ${MONTHS[m1 - 1]} ${y1} – ${d2} ${MONTHS[m2 - 1]} ${y2}`
 }
 
-/** Переключатель «всё время / мероприятие» — ссылки, страница без скриптов. */
+/**
+ * Переключатель мероприятий — ссылки, страница без скриптов. «Всего времени»
+ * здесь нет: страницу отдают заказчику, а там монтаж и тесты (?event=all).
+ */
 function renderEventNav(event) {
-  const link = (target, label) => {
-    const on = (target?.id ?? null) === (event?.id ?? null)
-    return `<a href="/stats?event=${esc(eventParam(target))}"${on ? ' class="on" aria-current="page"' : ''}>${label}</a>`
-  }
-  const items = [link(null, 'Всё время'),
-    ...EVENTS.map((e) => link(e, `${esc(e.name)} <small>${esc(eventDates(e))}</small>`))]
+  const items = EVENTS.map((e) => {
+    const on = e.id === event?.id
+    return `<a href="/stats?event=${esc(eventParam(e))}"${on ? ' class="on" aria-current="page"' : ''}>${esc(e.name)} <small>${esc(eventDates(e))}</small></a>`
+  })
   return `<nav class="events" aria-label="Мероприятие">${items.join('')}</nav>`
 }
 
@@ -174,7 +175,7 @@ ${num(qr.bot_clicks) ?? 0}</p>
 
 export function renderQrMissing(event = null) {
   const reason = event
-    ? `Среди QR-кодов мероприятия ${esc(event.name)} такого нет — он сделан в другие дни. Найдите его в разделе «Всё время».`
+    ? `Среди QR-кодов мероприятия ${esc(event.name)} такого нет: он сделан в другие дни.`
     : 'Такого QR-кода в базе нет: его картинка не сохранилась или в ссылке ошибка.'
   return page('QR-код не найден', `<div class="top"><h1>QR-код не найден</h1>${backToList(event)}</div>
 <p class="muted">${reason}</p>`)
@@ -346,6 +347,9 @@ export function renderStats({
   const scope = event
     ? 'Генерации и QR-коды — только за дни работы стенда, монтаж и тесты накануне не входят.'
     : 'Всё время: все мероприятия и тесты между ними.'
+  // У мероприятия без кодов в QR-сервисе раздела переходов нет: пустой раздел
+  // заказчику ни о чём не говорит. Появятся коды (qrCodes) — появится и он.
+  const scansHidden = Boolean(event) && qrScans?.state === 'none'
 
   const cards = [
     [total, 'всего генераций'],
@@ -392,13 +396,13 @@ export function renderStats({
 <p class="muted">Время московское. Обновлено ${now.day} в ${now.time} — обновите страницу, чтобы увидеть новые.</p>
 ${renderEventNav(event)}
 <p class="muted" style="margin-top:10px">${scope}</p>
-<nav><a href="/stats.csv?event=${esc(eventParam(event))}">Скачать CSV</a><a href="#qr-scans">Переходы по QR-кодам</a>
+<nav><a href="/stats.csv?event=${esc(eventParam(event))}">Скачать CSV</a>${scansHidden ? '' : '<a href="#qr-scans">Переходы по QR-кодам</a>'}
 <a href="#qr">QR-коды</a></nav>
 <div class="cards">${cards}</div>${errorLine}
 <h2>Кнопки на странице стикера</h2>
 ${renderClicks(clicks, event)}
-<h2 id="qr-scans">Переходы по QR-кодам</h2>
-${renderQrScans(qrScans, event)}
+${scansHidden ? '' : `<h2 id="qr-scans">Переходы по QR-кодам</h2>
+${renderQrScans(qrScans, event)}`}
 <h2>По дням</h2>
 ${dayKeys.length ? `<div class="scroll"><table><tr><th>день</th><th class="r">всего</th><th class="r">успех</th>
 <th class="r">ошибки</th><th class="r">прервано</th><th class="r">среднее, с</th>

@@ -35,18 +35,23 @@ export function eventRange(event) {
 }
 
 /**
- * Мероприятие из адреса (?event=<id>), null — всё время (?event=all).
- * Без параметра — мероприятие, которое идёт сегодня: в дни стенда страница
- * сразу открывается на нём. Иначе — всё время.
+ * Мероприятие из адреса (?event=<id>). Без параметра или с незнакомым id —
+ * то, что идёт сегодня, а между мероприятиями — последнее начавшееся:
+ * страницу смотрит и заказчик, она всегда открывается на мероприятии.
+ *
+ * null — всё время (?event=all), вместе с монтажом и тестами. Это служебный
+ * вид для нас: ссылки на него на странице нет, адрес набирают руками.
  */
 export function pickEvent(param, now = new Date()) {
   if (param === 'all') return null
   const named = EVENTS.find((event) => event.id === param)
   if (named) return named
-  return EVENTS.find((event) => {
+  const current = EVENTS.find((event) => {
     const { start, end } = eventRange(event)
     return now >= start && now < end
-  }) ?? null
+  })
+  // Список идёт от свежих к старым: первое уже начавшееся — последнее по времени.
+  return current ?? EVENTS.find((event) => now >= eventRange(event).start) ?? EVENTS[0] ?? null
 }
 
 /** Значение ?event= для ссылок — чтобы выбор не терялся при переходах. */
