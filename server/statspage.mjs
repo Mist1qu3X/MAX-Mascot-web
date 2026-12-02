@@ -210,12 +210,14 @@ const DEVICE = { mobile: 'смартфон', tablet: 'планшет', desktop: 
  * Переходы по QR-кодам заказчика (данные — из QR-сервиса, см. qrscans.mjs):
  * итоги по каждому коду, по дням и последние сканирования.
  */
-function renderQrScans(scans) {
+function renderQrScans(scans, event) {
   if (!scans || scans.state === 'off') {
     return `<p class="muted">Не настроено: серверу нужен ключ выгрузки QR-сервиса — переменная
 QR_STATS_KEY в Dokploy (общий пароль наших админок, см. qr.alavenir.tech/api/stats/docs).</p>`
   }
-  if (scans.state === 'none') return '<p class="muted">У этого мероприятия нет QR-кодов в QR-сервисе.</p>'
+  if (scans.state === 'none') {
+    return `<p class="muted">${event ? 'У этого мероприятия нет QR-кодов в QR-сервисе.' : 'QR-кодов заказчика сейчас в списке нет.'}</p>`
+  }
   if (scans.state === 'error') return `<p class="muted">Переходы сейчас не прочитались: ${esc(scans.message)}.</p>`
 
   const { codes, links, summary, recent } = scans
@@ -396,7 +398,7 @@ ${renderEventNav(event)}
 <h2>Кнопки на странице стикера</h2>
 ${renderClicks(clicks, event)}
 <h2 id="qr-scans">Переходы по QR-кодам</h2>
-${renderQrScans(qrScans)}
+${renderQrScans(qrScans, event)}
 <h2>По дням</h2>
 ${dayKeys.length ? `<div class="scroll"><table><tr><th>день</th><th class="r">всего</th><th class="r">успех</th>
 <th class="r">ошибки</th><th class="r">прервано</th><th class="r">среднее, с</th>

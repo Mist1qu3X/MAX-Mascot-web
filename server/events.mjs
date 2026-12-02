@@ -23,16 +23,6 @@ export const EVENTS = [
     to: '2026-12-05',
     qrCodes: [],
   },
-  {
-    id: 'rso-2026',
-    name: 'Слёт РСО',
-    from: '2026-11-20',
-    to: '2026-11-21',
-    qrCodes: [
-      'questika_1', 'questika_2', 'rso_max', 'instructions_acquaintance', 'initial_acquaintance',
-      'max_android', 'max_web',
-    ],
-  },
 ]
 
 const DAY_MS = 24 * 60 * 60 * 1000

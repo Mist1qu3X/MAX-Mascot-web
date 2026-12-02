@@ -263,8 +263,7 @@ EXISTS`, схема — в `server/stats.mjs`). Время — UTC.
 
 ### Переходы по QR-кодам
 
-QR-коды заказчика (`questika_1`, `questika_2`, `rso_max`,
-`instructions_acquaintance`, `initial_acquaintance`, `max_android`, `max_web`)
+QR-коды заказчика (у каждого мероприятия свои — `qrCodes` в `server/events.mjs`)
 созданы в общем сервисе коротких ссылок qr.alavenir.tech, и раньше переходы
 по ним было видно только в его админке. Теперь на `/stats` есть раздел
 «Переходы по QR-кодам» (`server/qrscans.mjs`):
